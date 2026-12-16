@@ -1,4 +1,4 @@
-﻿name: Build Canxelo IPA
+name: Build Canxelo IPA
 
 on:
   push:
@@ -10,25 +10,30 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+
       - name: Build .app (Unsigned)
         run: |
+          TARGET=$(xcodebuild -project ThreeOneOSFive.xcodeproj -list | awk '/Targets:/{f=1; next} f && NF {gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
+          echo "Detected target: $TARGET"
           xcodebuild clean build \
             -project ThreeOneOSFive.xcodeproj \
-            -scheme ThreeOneOSFive \
+            -target "$TARGET" \
             -configuration Release \
             -sdk iphoneos \
-            -derivedDataPath build \
+            CONFIGURATION_BUILD_DIR="$PWD/build_out" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_IDENTITY=""
+            CODE_SIGN_IDENTITY=""
+
       - name: Package IPA
         run: |
+          ls -la build_out
           mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/*.app Payload/
+          cp -r build_out/*.app Payload/
           zip -r Canxelo.ipa Payload
+
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: Canxelo-IPA
           path: Canxelo.ipa
-
