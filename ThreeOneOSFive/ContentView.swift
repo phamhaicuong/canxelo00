@@ -17,7 +17,6 @@ private enum ContainerPathResolver {
         guard !cleanRel.isEmpty else { return nil }
 
         let cleanID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        // KhÃ´ng Ä‘iá»n BUNDLE_ID -> dÃ¹ng tháº³ng Ä‘Æ°á»ng dáº«n tuyá»‡t Ä‘á»‘i
         if cleanID.isEmpty {
             return URL(fileURLWithPath: cleanRel)
         }
@@ -25,7 +24,13 @@ private enum ContainerPathResolver {
         let mode = containerType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let trimmedRel = cleanRel.hasPrefix("/") ? String(cleanRel.dropFirst()) : cleanRel
 
-        guard let baseURL = findContainerRoot(bundleID: cleanID, mode: mode) else {
+        if mode == "DATA" || mode.isEmpty {
+            if let rootPath = ContainerStore.resolveAppContainerPath(bundleID: cleanID) {
+                return URL(fileURLWithPath: rootPath, isDirectory: true).appendingPathComponent(trimmedRel)
+            }
+        }
+
+        guard let baseURL = findContainerRootByScan(bundleID: cleanID, mode: mode) else {
             return nil
         }
 
@@ -35,81 +40,36 @@ private enum ContainerPathResolver {
         return baseURL.appendingPathComponent(trimmedRel)
     }
 
-    private static func findContainerRoot(bundleID: String, mode: String) -> URL? {
+    private static func findContainerRootByScan(bundleID: String, mode: String) -> URL? {
         let rootDir: String
         switch mode {
         case "BUNDLE": rootDir = "/var/containers/Bundle/Application"
         case "GROUP":  rootDir = "/var/mobile/Containers/Shared/AppGroup"
-        default:       rootDir = "/var/mobile/Containers/Data/Application"
+        default:       rootDir = ContainerStore.appDataRoot
         }
 
-        // Lá»›p 1: QuÃ©t trá»±c tiáº¿p metadata plist trong Container (chuáº©n khi Ä‘Ã£ má»Ÿ R/W)
-        if let scanned = scanContainerDirectory(rootPath: rootDir, matchingID: bundleID) {
-            return scanned
-        }
-
-        // Lá»›p 2: Dá»± phÃ²ng qua LSApplicationProxy (chá»‰ Ã¡p dá»¥ng DATA / BUNDLE)
-        if mode != "GROUP", let proxyURL = resolveViaLSProxy(bundleID: bundleID, mode: mode) {
-            return proxyURL
-        }
-
-        return nil
-    }
-
-    private static func scanContainerDirectory(rootPath: String, matchingID: String) -> URL? {
-        let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(atPath: rootPath) else { return nil }
-
-        for entry in entries {
-            let containerPath = (rootPath as NSString).appendingPathComponent(entry)
-            let metaPath = (containerPath as NSString).appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
-            if let dict = NSDictionary(contentsOfFile: metaPath),
-               let id = dict["MCMMetadataIdentifier"] as? String,
-               id.caseInsensitiveCompare(matchingID) == .orderedSame {
-                return URL(fileURLWithPath: containerPath, isDirectory: true)
+        let dirs = ContainerStore.enumerateDirectoriesWithTraversalGrant(path: rootDir)
+        for dir in dirs {
+            if let meta = ContainerStore.readContainerMetadata(containerPath: dir),
+               meta.bundleID.caseInsensitiveCompare(bundleID) == .orderedSame {
+                return URL(fileURLWithPath: dir, isDirectory: true)
             }
         }
         return nil
-    }
-
-    private static func resolveViaLSProxy(bundleID: String, mode: String) -> URL? {
-        guard let proxyClass = NSClassFromString("LSApplicationProxy") as? NSObject.Type else { return nil }
-        let proxySel = NSSelectorFromString("applicationProxyForIdentifier:")
-        guard proxyClass.responds(to: proxySel),
-              let proxy = proxyClass.perform(proxySel, with: bundleID)?.takeUnretainedValue() as? NSObject else {
-            return nil
-        }
-        let urlSel = NSSelectorFromString(mode == "BUNDLE" ? "bundleURL" : "dataContainerURL")
-        guard proxy.responds(to: urlSel),
-              let url = proxy.perform(urlSel)?.takeUnretainedValue() as? URL else {
-            return nil
-        }
-        return url
     }
 
     private static func resolveBundleSubpath(baseURL: URL, relativePath: String) -> URL {
-        // Náº¿u baseURL Ä‘Ã£ lÃ  ".../AppName.app" (tá»« LSApplicationProxy)
-        if baseURL.pathExtension.lowercased() == "app" {
-            let appName = baseURL.lastPathComponent
-            if relativePath.hasPrefix(appName + "/") {
-                let stripped = String(relativePath.dropFirst(appName.count + 1))
-                return baseURL.appendingPathComponent(stripped)
-            }
-            return baseURL.appendingPathComponent(relativePath)
-        }
-
-        // Náº¿u baseURL lÃ  thÆ° má»¥c UUID chá»©a thÆ° má»¥c ".app"
         let firstPart = relativePath.components(separatedBy: "/").first ?? ""
         if firstPart.lowercased().hasSuffix(".app") {
             return baseURL.appendingPathComponent(relativePath)
         }
+        let handle = ContainerStore.grantContainerAccess(baseURL.path)
+        defer { if handle >= 0 { bad_query_release(handle) } }
 
-        // Tá»± chui vÃ o thÆ° má»¥c .app bÃªn trong náº¿u ngÆ°á»i cáº¥u hÃ¬nh bá» qua tÃªn .app
         if let items = try? FileManager.default.contentsOfDirectory(at: baseURL, includingPropertiesForKeys: nil),
            let appBundle = items.first(where: { $0.pathExtension.lowercased() == "app" }) {
             return appBundle.appendingPathComponent(relativePath)
         }
-
         return baseURL.appendingPathComponent(relativePath)
     }
 }
@@ -128,10 +88,11 @@ final class ModMenuViewModel: ObservableObject {
     @Published var slots: [ModSlot] = [] {
         didSet { saveEnabledStates() }
     }
-    @Published var statusLog: String = "Sáºµn sÃ ng."
+    @Published var statusLog: String = "Sẵn sàng."
     @Published var busySlotID: Int? = nil
 
-    private let enabledKey = "canxelo_enabled_states_v3"
+    private let enabledKey = "canxelo_enabled_states_v4"
+    private let bundleConfigKey = "canxelo_bundle_sig_v4"
 
     init() {
         loadSlots()
@@ -154,9 +115,14 @@ final class ModMenuViewModel: ObservableObject {
 
     private func loadSlots() {
         let baseDir = Bundle.main.bundleURL.appendingPathComponent("MOD_CUA_TOI", isDirectory: true)
-        let savedStates = loadEnabledStates()
-        var loaded: [ModSlot] = []
+        let currentSig = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1") + "_" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleBuild") as? String ?? "1")
+        var savedStates = loadEnabledStates()
+        if UserDefaults.standard.string(forKey: bundleConfigKey) != currentSig {
+            savedStates = [:]
+            UserDefaults.standard.set(currentSig, forKey: bundleConfigKey)
+        }
 
+        var loaded: [ModSlot] = []
         for i in 1...4 {
             let slotDir = baseDir.appendingPathComponent("Slot_\(i)", isDirectory: true)
             var name = "Demo \(i)"
@@ -227,8 +193,7 @@ final class ModMenuViewModel: ObservableObject {
         let slot = slots[index]
         let backupFile = backupURL(for: slot.id)
         busySlotID = slot.id
-
-        statusLog = newValue ? "Äang báº­t \(slot.name)..." : "Äang táº¯t \(slot.name)..."
+        statusLog = newValue ? "Đang bật \(slot.name)..." : "Đang tắt \(slot.name)..."
 
         DispatchQueue.global(qos: .userInitiated).async {
             guard let targetURL = ContainerPathResolver.resolveTargetURL(
@@ -239,9 +204,17 @@ final class ModMenuViewModel: ObservableObject {
                 DispatchQueue.main.async {
                     self.slots[index].isEnabled = !newValue
                     self.busySlotID = nil
-                    self.statusLog = "KhÃ´ng tÃ¬m tháº¥y á»©ng dá»¥ng Ä‘Ã­ch cho \(slot.name)."
+                    self.statusLog = "Không tìm thấy ứng dụng đích (\(slot.bundleID))."
                 }
                 return
+            }
+
+            let parentDir = targetURL.deletingLastPathComponent().path
+            let dirHandle = ContainerStore.grantContainerAccess(parentDir)
+            let fileHandle = ContainerStore.grantContainerAccess(targetURL.path)
+            defer {
+                if fileHandle >= 0 { bad_query_release(fileHandle) }
+                if dirHandle >= 0 { bad_query_release(dirHandle) }
             }
 
             if newValue {
@@ -250,52 +223,64 @@ final class ModMenuViewModel: ObservableObject {
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = false
                         self.busySlotID = nil
-                        self.statusLog = "\(slot.name) chÆ°a Ä‘Æ°á»£c gáº¯n tá»‡p dá»¯ liá»‡u."
+                        self.statusLog = "\(slot.name) chưa được gắn tệp dữ liệu."
                     }
                     return
                 }
 
                 let sourceURL = URL(fileURLWithPath: slot.bundledFilePath)
                 do {
-                    if FileManager.default.fileExists(atPath: targetURL.path), !FileManager.default.fileExists(atPath: backupFile.path) {
-                        try FileManager.default.copyItem(at: targetURL, to: backupFile)
+                    try? FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if FileManager.default.fileExists(atPath: targetURL.path) {
+                        if !FileManager.default.fileExists(atPath: backupFile.path) {
+                            try FileManager.default.copyItem(at: targetURL, to: backupFile)
+                        }
+                        _ = try FileReplacementService.replace(target: targetURL, with: sourceURL)
+                    } else {
+                        try FileManager.default.copyItem(at: sourceURL, to: targetURL)
                     }
-                    _ = try FileReplacementService.replace(target: targetURL, with: sourceURL)
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = true
                         self.busySlotID = nil
-                        self.statusLog = "ÄÃ£ báº­t \(slot.name) â€” Vuá»‘t táº¯t app Ä‘Ã­ch rá»“i má»Ÿ láº¡i."
+                        self.statusLog = "Đã bật \(slot.name) — Vuốt tắt app đích rồi mở lại."
                     }
                 } catch {
+                    let detail = (error as NSError).localizedDescription
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = false
                         self.busySlotID = nil
-                        self.statusLog = "KhÃ´ng thá»ƒ Ã¡p dá»¥ng \(slot.name)."
+                        self.statusLog = "Lỗi \(slot.name): \(detail)"
                     }
                 }
             } else {
                 guard FileManager.default.fileExists(atPath: backupFile.path) else {
+                    try? FileManager.default.removeItem(at: targetURL)
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = false
                         self.busySlotID = nil
-                        self.statusLog = "ÄÃ£ táº¯t \(slot.name)."
+                        self.statusLog = "Đã tắt \(slot.name)."
                     }
                     return
                 }
 
                 do {
-                    _ = try FileReplacementService.replace(target: targetURL, with: backupFile)
+                    if FileManager.default.fileExists(atPath: targetURL.path) {
+                        _ = try FileReplacementService.replace(target: targetURL, with: backupFile)
+                    } else {
+                        try FileManager.default.copyItem(at: backupFile, to: targetURL)
+                    }
                     try? FileManager.default.removeItem(at: backupFile)
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = false
                         self.busySlotID = nil
-                        self.statusLog = "ÄÃ£ táº¯t \(slot.name) â€” ÄÃ£ khÃ´i phá»¥c máº·c Ä‘á»‹nh."
+                        self.statusLog = "Đã tắt \(slot.name) — Đã khôi phục mặc định."
                     }
                 } catch {
+                    let detail = (error as NSError).localizedDescription
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = true
                         self.busySlotID = nil
-                        self.statusLog = "KhÃ´ng thá»ƒ khÃ´i phá»¥c \(slot.name)."
+                        self.statusLog = "Lỗi khôi phục: \(detail)"
                     }
                 }
             }
@@ -309,18 +294,18 @@ struct ContentView: View {
 
     private var coreStatusText: String {
         if let unsupported = appState.unsupportedMessage {
-            return "KhÃ´ng tÆ°Æ¡ng thÃ­ch (\(unsupported))"
+            return "Không tương thích (\(unsupported))"
         }
         if appState.kernelExploitRunning {
-            return "Äang khá»Ÿi táº¡o há»‡ thá»‘ng..."
+            return "Đang khởi tạo hệ thống..."
         }
         if appState.exploitStatus.isSuccess {
-            return "Há»‡ thá»‘ng sáºµn sÃ ng"
+            return "Hệ thống sẵn sàng"
         }
         if appState.exploitStatus.isFailed {
-            return "Khá»Ÿi táº¡o lá»—i â€” Vui lÃ²ng má»Ÿ láº¡i app"
+            return "Khởi tạo lỗi — Vui lòng mở lại app"
         }
-        return "Chá» kÃ­ch hoáº¡t"
+        return "Chờ kích hoạt"
     }
 
     private var coreStatusColor: Color {
@@ -347,7 +332,7 @@ struct ContentView: View {
                                 .font(.system(size: 28, weight: .black, design: .rounded))
                                 .tracking(2)
                                 .foregroundColor(CanxeloTheme.textPrimary)
-                            Text("v1.0 â€¢ Control Panel")
+                            Text("v1.0 • Control Panel")
                                 .font(.caption)
                                 .foregroundColor(CanxeloTheme.textMuted)
                         }
@@ -386,7 +371,7 @@ struct ContentView: View {
                                     if appState.kernelExploitRunning {
                                         ProgressView().tint(.white).padding(.trailing, 4)
                                     }
-                                    Text(appState.kernelExploitRunning ? "Äang khá»Ÿi táº¡o..." : "KÃ­ch hoáº¡t há»‡ thá»‘ng")
+                                    Text(appState.kernelExploitRunning ? "Đang khởi tạo..." : "Kích hoạt hệ thống")
                                         .font(.subheadline)
                                         .fontWeight(.bold)
                                 }
@@ -431,7 +416,7 @@ struct ContentView: View {
                                             ProgressView().scaleEffect(0.75).tint(CanxeloTheme.accentBlue)
                                         }
                                     }
-                                    Text(slot.isEnabled ? "Äang báº­t" : "Äang táº¯t")
+                                    Text(slot.isEnabled ? "Đang bật" : "Đang tắt")
                                         .font(.caption)
                                         .foregroundColor(slot.isEnabled ? CanxeloTheme.accentBlue : CanxeloTheme.textMuted)
                                 }
@@ -447,7 +432,7 @@ struct ContentView: View {
                                 ))
                                 .labelsHidden()
                                 .tint(CanxeloTheme.accentBlue)
-                                .disabled(!appState.exploitStatus.isSuccess || vm.busySlotID != nil)
+                                .disabled(appState.exploitStatus.isSuccess == false || vm.busySlotID != nil)
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 16)
