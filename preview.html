@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Canxelo — Preview</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif; }
+  body {
+    background: #0b0e14;
+    min-height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px; color: #fff;
+  }
+  .iphone {
+    width: 390px; height: 844px;
+    border-radius: 48px;
+    background: linear-gradient(155deg, #05080F 0%, #081229 50%, #05080F 100%);
+    border: 8px solid #1a2233;
+    box-shadow: 0 30px 80px rgba(0,0,0,0.75), 0 0 0 1px rgba(37,99,235,0.2);
+    position: relative; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .notch { width: 120px; height: 30px; background: #000; border-radius: 20px; margin: 12px auto 6px; flex-shrink: 0; }
+  .screen { flex: 1; overflow-y: auto; padding: 10px 18px 30px; }
+  .screen::-webkit-scrollbar { display: none; }
+
+  .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+  .brand h1 { font-size: 28px; font-weight: 900; letter-spacing: 2px; line-height: 1.1; }
+  .brand p { font-size: 12px; color: #94ADD6; margin-top: 3px; }
+  .badge {
+    display: flex; align-items: center; gap: 6px;
+    padding: 6px 11px; background: #12213D;
+    border: 1px solid rgba(36, 69, 133, 0.5);
+    border-radius: 999px; font-size: 11px; font-weight: 700;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #6b7280; transition: 0.25s; }
+  .dot.active { background: #2563EB; box-shadow: 0 0 8px #2563EB; }
+  .dot.running { background: #f59e0b; }
+
+  .card {
+    background: #0D172B;
+    border: 1px solid rgba(36, 69, 133, 0.45);
+    border-radius: 16px; padding: 16px; margin-bottom: 18px;
+  }
+  .core-title { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+  .core-log { font-size: 12px; color: #94ADD6; line-height: 1.4; }
+  .btn-core {
+    width: 100%; margin-top: 12px; padding: 12px;
+    border: none; border-radius: 12px;
+    background: linear-gradient(90deg, #174094, #2563EB);
+    color: #fff; font-size: 14px; font-weight: 700;
+    cursor: pointer; transition: 0.2s;
+  }
+  .btn-core:hover { filter: brightness(1.1); }
+  .btn-core:disabled { opacity: 0.6; cursor: default; }
+
+  .section-label { font-size: 11px; font-weight: 700; letter-spacing: 1.5px; color: #94ADD6; margin: 0 0 10px 4px; }
+  .module-list { display: flex; flex-direction: column; gap: 12px; }
+  .module-card {
+    background: #0D172B;
+    border: 1px solid rgba(36, 69, 133, 0.45);
+    border-radius: 14px; padding: 16px;
+    display: flex; justify-content: space-between; align-items: center;
+    transition: border-color 0.2s; user-select: none;
+  }
+  .module-card.on { border: 1.5px solid #2563EB; }
+  .module-name { font-size: 16px; font-weight: 700; }
+  .module-state { font-size: 12px; color: #94ADD6; margin-top: 4px; }
+  .module-card.on .module-state { color: #2563EB; }
+
+  .switch { position: relative; display: inline-block; width: 50px; height: 30px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; cursor: pointer; background: #1e293b; border-radius: 30px; transition: 0.25s; }
+  .slider:before { content: ""; position: absolute; height: 24px; width: 24px; left: 3px; bottom: 3px; background: #fff; border-radius: 50%; transition: 0.25s; }
+  input:checked + .slider { background: #2563EB; }
+  input:checked + .slider:before { transform: translateX(20px); }
+  input:disabled + .slider { opacity: 0.35; cursor: not-allowed; }
+
+  .sheet-backdrop {
+    position: absolute; inset: 0; background: rgba(0,0,0,0.65);
+    display: none; align-items: flex-end; z-index: 10;
+  }
+  .sheet-backdrop.open { display: flex; }
+  .sheet {
+    width: 100%; background: #0D172B;
+    border-top: 1px solid rgba(36, 69, 133, 0.6);
+    border-radius: 24px 24px 0 0; padding: 18px 18px 28px;
+  }
+  .sheet-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+  .sheet-save { background: none; border: none; color: #2563EB; font-size: 15px; font-weight: 700; cursor: pointer; }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 11px; color: #94ADD6; margin-bottom: 6px; text-transform: uppercase; }
+  .field input {
+    width: 100%; padding: 10px 12px; border-radius: 10px;
+    border: 1px solid rgba(36, 69, 133, 0.5);
+    background: #05080F; color: #fff; font-size: 14px; outline: none;
+  }
+</style>
+</head>
+<body>
+  <div class="iphone">
+    <div class="notch"></div>
+    <div class="screen">
+      <div class="header">
+        <div class="brand">
+          <h1>CANXELO</h1>
+          <p>v1.0 • Control Panel</p>
+        </div>
+        <div class="badge">
+          <span class="dot" id="coreDot"></span>
+          <span id="coreBadge">STANDBY</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="core-title" id="coreTitle">Chờ kích hoạt</div>
+        <div class="core-log" id="statusLog">Sẵn sàng.</div>
+        <button class="btn-core" id="btnCore" onclick="runCore()">Kích hoạt hệ thống</button>
+      </div>
+
+      <div class="section-label">MODULES</div>
+      <div class="module-list" id="moduleList"></div>
+    </div>
+
+    <div class="sheet-backdrop" id="sheetBackdrop" onclick="if(event.target===this) closeSheet()">
+      <div class="sheet">
+        <div class="sheet-head">
+          <h3 id="sheetTitle">Thiết lập ẩn</h3>
+          <button class="sheet-save" onclick="saveSheet()">Lưu</button>
+        </div>
+        <div class="field">
+          <label>Tên hiển thị</label>
+          <input id="inpName" type="text" />
+        </div>
+        <div class="field">
+          <label>Tệp nguồn</label>
+          <input id="inpFile" type="text" placeholder="VD: ringtone.m4a" />
+        </div>
+        <div class="field">
+          <label>Đường dẫn đích</label>
+          <input id="inpPath" type="text" placeholder="/var/mobile/Containers/..." />
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  let coreActive = false, editingIdx = null, holdTimer = null;
+  const slots = [
+    { id: 1, name: "Demo 1", file: "", path: "", on: false },
+    { id: 2, name: "Demo 2", file: "", path: "", on: false },
+    { id: 3, name: "Demo 3", file: "", path: "", on: false },
+    { id: 4, name: "Demo 4", file: "", path: "", on: false }
+  ];
+
+  function render() {
+    document.getElementById("moduleList").innerHTML = slots.map((s, i) => `
+      <div class="module-card ${s.on ? 'on' : ''}"
+           onmousedown="startHold(${i})" onmouseup="cancelHold()" onmouseleave="cancelHold()"
+           ontouchstart="startHold(${i})" ontouchend="cancelHold()">
+        <div>
+          <div class="module-name">${s.name}</div>
+          <div class="module-state">${s.on ? 'Đang bật' : 'Đang tắt'}</div>
+        </div>
+        <label class="switch" onmousedown="event.stopPropagation()" ontouchstart="event.stopPropagation()">
+          <input type="checkbox" ${s.on ? 'checked' : ''} ${!coreActive ? 'disabled' : ''} onchange="toggleSlot(${i}, this.checked)">
+          <span class="slider"></span>
+        </label>
+      </div>
+    `).join("");
+  }
+
+  function startHold(i) {
+    if (slots[i].on) return;
+    holdTimer = setTimeout(() => openSheet(i), 800);
+  }
+  function cancelHold() { clearTimeout(holdTimer); }
+
+  function runCore() {
+    const btn = document.getElementById("btnCore");
+    const dot = document.getElementById("coreDot");
+    btn.disabled = true;
+    btn.textContent = "Đang khởi tạo...";
+    dot.className = "dot running";
+    document.getElementById("coreTitle").textContent = "Đang khởi tạo hệ thống...";
+    setTimeout(() => {
+      coreActive = true;
+      dot.className = "dot active";
+      document.getElementById("coreBadge").textContent = "ONLINE";
+      document.getElementById("coreTitle").textContent = "Hệ thống sẵn sàng";
+      document.getElementById("statusLog").textContent = "Sẵn sàng.";
+      btn.style.display = "none";
+      render();
+    }, 800);
+  }
+
+  function toggleSlot(i, val) {
+    slots[i].on = val;
+    document.getElementById("statusLog").textContent = val ? `Đã bật ${slots[i].name}.` : `Đã tắt ${slots[i].name}.`;
+    render();
+  }
+
+  function openSheet(i) {
+    editingIdx = i;
+    document.getElementById("sheetTitle").textContent = slots[i].name;
+    document.getElementById("inpName").value = slots[i].name;
+    document.getElementById("inpFile").value = slots[i].file;
+    document.getElementById("inpPath").value = slots[i].path;
+    document.getElementById("sheetBackdrop").classList.add("open");
+  }
+  function closeSheet() { document.getElementById("sheetBackdrop").classList.remove("open"); }
+  function saveSheet() {
+    if (editingIdx !== null) {
+      slots[editingIdx].name = document.getElementById("inpName").value || `Demo ${editingIdx+1}`;
+      slots[editingIdx].file = document.getElementById("inpFile").value;
+      slots[editingIdx].path = document.getElementById("inpPath").value;
+      render();
+    }
+    closeSheet();
+  }
+  render();
+</script>
+</body>
+</html>
