@@ -23,13 +23,16 @@ jobs:
             CONFIGURATION_BUILD_DIR="$PWD/build_out" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGNING_IDENTITY=""
 
       - name: Package IPA
         run: |
-          ls -la build_out
           mkdir -p Payload
           cp -r build_out/*.app Payload/
+          APP_DIR=$(find Payload -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -d "MOD_CUA_TOI" ]; then
+            cp -r MOD_CUA_TOI "$APP_DIR/"
+          fi
           zip -r Canxelo.ipa Payload
 
       - name: Upload IPA

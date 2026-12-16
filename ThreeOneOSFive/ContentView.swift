@@ -1,63 +1,214 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 private enum CanxeloTheme {
-    static let bgBlack      = Color(red: 0.02, green: 0.03, blue: 0.06)   // #05080F
-    static let cardNavy     = Color(red: 0.05, green: 0.09, blue: 0.17)   // #0D172B
-    static let cardElevated = Color(red: 0.07, green: 0.13, blue: 0.24)   // #12213D
-    static let deepBlue     = Color(red: 0.09, green: 0.25, blue: 0.58)   // #174094
-    static let accentBlue   = Color(red: 0.15, green: 0.39, blue: 0.92)   // #2563EB
+    static let bgBlack      = Color(red: 0.02, green: 0.03, blue: 0.06)
+    static let cardNavy     = Color(red: 0.05, green: 0.09, blue: 0.17)
+    static let cardElevated = Color(red: 0.07, green: 0.13, blue: 0.24)
+    static let deepBlue     = Color(red: 0.09, green: 0.25, blue: 0.58)
+    static let accentBlue   = Color(red: 0.15, green: 0.39, blue: 0.92)
     static let borderBlue   = Color(red: 0.14, green: 0.27, blue: 0.52).opacity(0.45)
     static let textPrimary  = Color.white
     static let textMuted    = Color(red: 0.58, green: 0.68, blue: 0.84)
 }
 
-struct ModSlot: Identifiable, Codable {
+private enum ContainerPathResolver {
+    static func resolveTargetURL(bundleID: String, containerType: String, relativePath: String) -> URL? {
+        let cleanRel = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanRel.isEmpty else { return nil }
+
+        let cleanID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        // KhÃ´ng Ä‘iá»n BUNDLE_ID -> dÃ¹ng tháº³ng Ä‘Æ°á»ng dáº«n tuyá»‡t Ä‘á»‘i
+        if cleanID.isEmpty {
+            return URL(fileURLWithPath: cleanRel)
+        }
+
+        let mode = containerType.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let trimmedRel = cleanRel.hasPrefix("/") ? String(cleanRel.dropFirst()) : cleanRel
+
+        guard let baseURL = findContainerRoot(bundleID: cleanID, mode: mode) else {
+            return nil
+        }
+
+        if mode == "BUNDLE" {
+            return resolveBundleSubpath(baseURL: baseURL, relativePath: trimmedRel)
+        }
+        return baseURL.appendingPathComponent(trimmedRel)
+    }
+
+    private static func findContainerRoot(bundleID: String, mode: String) -> URL? {
+        let rootDir: String
+        switch mode {
+        case "BUNDLE": rootDir = "/var/containers/Bundle/Application"
+        case "GROUP":  rootDir = "/var/mobile/Containers/Shared/AppGroup"
+        default:       rootDir = "/var/mobile/Containers/Data/Application"
+        }
+
+        // Lá»›p 1: QuÃ©t trá»±c tiáº¿p metadata plist trong Container (chuáº©n khi Ä‘Ã£ má»Ÿ R/W)
+        if let scanned = scanContainerDirectory(rootPath: rootDir, matchingID: bundleID) {
+            return scanned
+        }
+
+        // Lá»›p 2: Dá»± phÃ²ng qua LSApplicationProxy (chá»‰ Ã¡p dá»¥ng DATA / BUNDLE)
+        if mode != "GROUP", let proxyURL = resolveViaLSProxy(bundleID: bundleID, mode: mode) {
+            return proxyURL
+        }
+
+        return nil
+    }
+
+    private static func scanContainerDirectory(rootPath: String, matchingID: String) -> URL? {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: rootPath) else { return nil }
+
+        for entry in entries {
+            let containerPath = (rootPath as NSString).appendingPathComponent(entry)
+            let metaPath = (containerPath as NSString).appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
+            if let dict = NSDictionary(contentsOfFile: metaPath),
+               let id = dict["MCMMetadataIdentifier"] as? String,
+               id.caseInsensitiveCompare(matchingID) == .orderedSame {
+                return URL(fileURLWithPath: containerPath, isDirectory: true)
+            }
+        }
+        return nil
+    }
+
+    private static func resolveViaLSProxy(bundleID: String, mode: String) -> URL? {
+        guard let proxyClass = NSClassFromString("LSApplicationProxy") as? NSObject.Type else { return nil }
+        let proxySel = NSSelectorFromString("applicationProxyForIdentifier:")
+        guard proxyClass.responds(to: proxySel),
+              let proxy = proxyClass.perform(proxySel, with: bundleID)?.takeUnretainedValue() as? NSObject else {
+            return nil
+        }
+        let urlSel = NSSelectorFromString(mode == "BUNDLE" ? "bundleURL" : "dataContainerURL")
+        guard proxy.responds(to: urlSel),
+              let url = proxy.perform(urlSel)?.takeUnretainedValue() as? URL else {
+            return nil
+        }
+        return url
+    }
+
+    private static func resolveBundleSubpath(baseURL: URL, relativePath: String) -> URL {
+        // Náº¿u baseURL Ä‘Ã£ lÃ  ".../AppName.app" (tá»« LSApplicationProxy)
+        if baseURL.pathExtension.lowercased() == "app" {
+            let appName = baseURL.lastPathComponent
+            if relativePath.hasPrefix(appName + "/") {
+                let stripped = String(relativePath.dropFirst(appName.count + 1))
+                return baseURL.appendingPathComponent(stripped)
+            }
+            return baseURL.appendingPathComponent(relativePath)
+        }
+
+        // Náº¿u baseURL lÃ  thÆ° má»¥c UUID chá»©a thÆ° má»¥c ".app"
+        let firstPart = relativePath.components(separatedBy: "/").first ?? ""
+        if firstPart.lowercased().hasSuffix(".app") {
+            return baseURL.appendingPathComponent(relativePath)
+        }
+
+        // Tá»± chui vÃ o thÆ° má»¥c .app bÃªn trong náº¿u ngÆ°á»i cáº¥u hÃ¬nh bá» qua tÃªn .app
+        if let items = try? FileManager.default.contentsOfDirectory(at: baseURL, includingPropertiesForKeys: nil),
+           let appBundle = items.first(where: { $0.pathExtension.lowercased() == "app" }) {
+            return appBundle.appendingPathComponent(relativePath)
+        }
+
+        return baseURL.appendingPathComponent(relativePath)
+    }
+}
+
+struct ModSlot: Identifiable {
     let id: Int
     var name: String
-    var sourceFile: String
-    var targetPath: String
+    var bundleID: String
+    var containerType: String
+    var relativePath: String
+    var bundledFilePath: String
     var isEnabled: Bool
 }
 
 final class ModMenuViewModel: ObservableObject {
     @Published var slots: [ModSlot] = [] {
-        didSet { saveSlots() }
+        didSet { saveEnabledStates() }
     }
-    @Published var statusLog: String = "Sẵn sàng."
+    @Published var statusLog: String = "Sáºµn sÃ ng."
     @Published var busySlotID: Int? = nil
 
-    private let storageKey = "canxelo_4_demo_slots_v1"
+    private let enabledKey = "canxelo_enabled_states_v3"
 
     init() {
         loadSlots()
     }
 
+    private func loadEnabledStates() -> [Int: Bool] {
+        guard let data = UserDefaults.standard.data(forKey: enabledKey),
+              let dict = try? JSONDecoder().decode([Int: Bool].self, from: data) else {
+            return [:]
+        }
+        return dict
+    }
+
+    private func saveEnabledStates() {
+        let states = Dictionary(uniqueKeysWithValues: slots.map { ($0.id, $0.isEnabled) })
+        if let data = try? JSONEncoder().encode(states) {
+            UserDefaults.standard.set(data, forKey: enabledKey)
+        }
+    }
+
     private func loadSlots() {
-        if let data = UserDefaults.standard.data(forKey: storageKey),
-           let decoded = try? JSONDecoder().decode([ModSlot].self, from: data) {
-            self.slots = decoded
-        } else {
-            self.slots = [
-                ModSlot(id: 1, name: "Demo 1", sourceFile: "", targetPath: "", isEnabled: false),
-                ModSlot(id: 2, name: "Demo 2", sourceFile: "", targetPath: "", isEnabled: false),
-                ModSlot(id: 3, name: "Demo 3", sourceFile: "", targetPath: "", isEnabled: false),
-                ModSlot(id: 4, name: "Demo 4", sourceFile: "", targetPath: "", isEnabled: false)
-            ]
-        }
-    }
+        let baseDir = Bundle.main.bundleURL.appendingPathComponent("MOD_CUA_TOI", isDirectory: true)
+        let savedStates = loadEnabledStates()
+        var loaded: [ModSlot] = []
 
-    private func saveSlots() {
-        if let encoded = try? JSONEncoder().encode(slots) {
-            UserDefaults.standard.set(encoded, forKey: storageKey)
-        }
-    }
+        for i in 1...4 {
+            let slotDir = baseDir.appendingPathComponent("Slot_\(i)", isDirectory: true)
+            var name = "Demo \(i)"
+            var bundleID = ""
+            var containerType = "DATA"
+            var relativePath = ""
+            var bundledPath = ""
 
-    var importedSourcesDir: URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dir = docs.appendingPathComponent("CanxeloSources", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+            let configURL = slotDir.appendingPathComponent("cau_hinh.txt")
+            if let content = try? String(contentsOf: configURL, encoding: .utf8) {
+                for rawLine in content.components(separatedBy: .newlines) {
+                    let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if line.isEmpty || line.hasPrefix("#") { continue }
+                    if let eqIdx = line.firstIndex(of: "=") {
+                        let key = line[..<eqIdx].trimmingCharacters(in: .whitespaces).uppercased()
+                        let val = line[line.index(after: eqIdx)...].trimmingCharacters(in: .whitespaces)
+                        switch key {
+                        case "TEN":       if !val.isEmpty { name = val }
+                        case "BUNDLE_ID": bundleID = val
+                        case "LOAI":      if !val.isEmpty { containerType = val.uppercased() }
+                        case "DUONG_DAN": relativePath = val
+                        default: break
+                        }
+                    }
+                }
+            }
+
+            if let items = try? FileManager.default.contentsOfDirectory(
+                at: slotDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                if let modFile = items.first(where: { url in
+                    let fname = url.lastPathComponent.lowercased()
+                    let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    return !isDir && fname != "cau_hinh.txt" && !fname.hasPrefix("huong_dan")
+                }) {
+                    bundledPath = modFile.path
+                }
+            }
+
+            loaded.append(ModSlot(
+                id: i,
+                name: name,
+                bundleID: bundleID,
+                containerType: containerType,
+                relativePath: relativePath,
+                bundledFilePath: bundledPath,
+                isEnabled: savedStates[i] ?? false
+            ))
+        }
+        self.slots = loaded
     }
 
     private var backupsDir: URL {
@@ -71,107 +222,80 @@ final class ModMenuViewModel: ObservableObject {
         backupsDir.appendingPathComponent("slot_\(slotID).bak")
     }
 
-    private func resolveSourceURL(named filename: String) -> URL? {
-        let trimmed = filename.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        let imported = importedSourcesDir.appendingPathComponent(trimmed)
-        if FileManager.default.fileExists(atPath: imported.path) {
-            return imported
-        }
-
-        let ns = trimmed as NSString
-        let name = ns.deletingPathExtension
-        let ext = ns.pathExtension.isEmpty ? nil : ns.pathExtension
-        if let bundleURL = Bundle.main.url(forResource: name, withExtension: ext) {
-            return bundleURL
-        }
-        return nil
-    }
-
-    func importFile(from pickedURL: URL, forSlotIndex index: Int) {
-        let accessed = pickedURL.startAccessingSecurityScopedResource()
-        defer { if accessed { pickedURL.stopAccessingSecurityScopedResource() } }
-
-        let destURL = importedSourcesDir.appendingPathComponent(pickedURL.lastPathComponent)
-        do {
-            if FileManager.default.fileExists(atPath: destURL.path) {
-                try FileManager.default.removeItem(at: destURL)
-            }
-            try FileManager.default.copyItem(at: pickedURL, to: destURL)
-            slots[index].sourceFile = pickedURL.lastPathComponent
-            statusLog = "Đã cập nhật dữ liệu cho \(slots[index].name)."
-        } catch {
-            statusLog = "Không thể nạp tệp."
-        }
-    }
-
     func toggleSlot(at index: Int, newValue: Bool) {
         guard busySlotID == nil else { return }
         let slot = slots[index]
-        let cleanTarget = slot.targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard !cleanTarget.isEmpty else {
-            statusLog = "\(slot.name) chưa có dữ liệu thiết lập."
-            slots[index].isEnabled = !newValue
-            return
-        }
-
-        let targetURL = URL(fileURLWithPath: cleanTarget)
         let backupFile = backupURL(for: slot.id)
         busySlotID = slot.id
 
-        if newValue {
-            guard let sourceURL = resolveSourceURL(named: slot.sourceFile) else {
-                statusLog = "\(slot.name) thiếu tệp nguồn."
-                slots[index].isEnabled = false
-                busySlotID = nil
+        statusLog = newValue ? "Äang báº­t \(slot.name)..." : "Äang táº¯t \(slot.name)..."
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let targetURL = ContainerPathResolver.resolveTargetURL(
+                bundleID: slot.bundleID,
+                containerType: slot.containerType,
+                relativePath: slot.relativePath
+            ) else {
+                DispatchQueue.main.async {
+                    self.slots[index].isEnabled = !newValue
+                    self.busySlotID = nil
+                    self.statusLog = "KhÃ´ng tÃ¬m tháº¥y á»©ng dá»¥ng Ä‘Ã­ch cho \(slot.name)."
+                }
                 return
             }
 
-            statusLog = "Đang bật \(slot.name)..."
-            DispatchQueue.global(qos: .userInitiated).async {
+            if newValue {
+                guard !slot.bundledFilePath.isEmpty,
+                      FileManager.default.fileExists(atPath: slot.bundledFilePath) else {
+                    DispatchQueue.main.async {
+                        self.slots[index].isEnabled = false
+                        self.busySlotID = nil
+                        self.statusLog = "\(slot.name) chÆ°a Ä‘Æ°á»£c gáº¯n tá»‡p dá»¯ liá»‡u."
+                    }
+                    return
+                }
+
+                let sourceURL = URL(fileURLWithPath: slot.bundledFilePath)
                 do {
-                    if !FileManager.default.fileExists(atPath: backupFile.path) {
+                    if FileManager.default.fileExists(atPath: targetURL.path), !FileManager.default.fileExists(atPath: backupFile.path) {
                         try FileManager.default.copyItem(at: targetURL, to: backupFile)
                     }
                     _ = try FileReplacementService.replace(target: targetURL, with: sourceURL)
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = true
                         self.busySlotID = nil
-                        self.statusLog = "Đã bật \(slot.name)."
+                        self.statusLog = "ÄÃ£ báº­t \(slot.name) â€” Vuá»‘t táº¯t app Ä‘Ã­ch rá»“i má»Ÿ láº¡i."
                     }
                 } catch {
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = false
                         self.busySlotID = nil
-                        self.statusLog = "Thao tác thất bại (\(slot.name))."
+                        self.statusLog = "KhÃ´ng thá»ƒ Ã¡p dá»¥ng \(slot.name)."
                     }
                 }
-            }
-        } else {
-            guard FileManager.default.fileExists(atPath: backupFile.path) else {
-                statusLog = "Đã tắt \(slot.name)."
-                slots[index].isEnabled = false
-                busySlotID = nil
-                return
-            }
+            } else {
+                guard FileManager.default.fileExists(atPath: backupFile.path) else {
+                    DispatchQueue.main.async {
+                        self.slots[index].isEnabled = false
+                        self.busySlotID = nil
+                        self.statusLog = "ÄÃ£ táº¯t \(slot.name)."
+                    }
+                    return
+                }
 
-            statusLog = "Đang tắt \(slot.name)..."
-            DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     _ = try FileReplacementService.replace(target: targetURL, with: backupFile)
                     try? FileManager.default.removeItem(at: backupFile)
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = false
                         self.busySlotID = nil
-                        self.statusLog = "Đã tắt \(slot.name)."
+                        self.statusLog = "ÄÃ£ táº¯t \(slot.name) â€” ÄÃ£ khÃ´i phá»¥c máº·c Ä‘á»‹nh."
                     }
                 } catch {
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = true
                         self.busySlotID = nil
-                        self.statusLog = "Không thể khôi phục \(slot.name)."
+                        self.statusLog = "KhÃ´ng thá»ƒ khÃ´i phá»¥c \(slot.name)."
                     }
                 }
             }
@@ -182,22 +306,21 @@ final class ModMenuViewModel: ObservableObject {
 struct ContentView: View {
     @EnvironmentObject private var appState: AppState
     @StateObject private var vm = ModMenuViewModel()
-    @State private var editingSlotIndex: Int? = nil
 
     private var coreStatusText: String {
         if let unsupported = appState.unsupportedMessage {
-            return "Không tương thích (\(unsupported))"
+            return "KhÃ´ng tÆ°Æ¡ng thÃ­ch (\(unsupported))"
         }
         if appState.kernelExploitRunning {
-            return "Đang khởi tạo hệ thống..."
+            return "Äang khá»Ÿi táº¡o há»‡ thá»‘ng..."
         }
         if appState.exploitStatus.isSuccess {
-            return "Hệ thống sẵn sàng"
+            return "Há»‡ thá»‘ng sáºµn sÃ ng"
         }
         if appState.exploitStatus.isFailed {
-            return "Khởi tạo lỗi — Vui lòng mở lại app"
+            return "Khá»Ÿi táº¡o lá»—i â€” Vui lÃ²ng má»Ÿ láº¡i app"
         }
-        return "Chờ kích hoạt"
+        return "Chá» kÃ­ch hoáº¡t"
     }
 
     private var coreStatusColor: Color {
@@ -218,14 +341,13 @@ struct ContentView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    // Header Canxelo
                     HStack(alignment: .center) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("CANXELO")
                                 .font(.system(size: 28, weight: .black, design: .rounded))
                                 .tracking(2)
                                 .foregroundColor(CanxeloTheme.textPrimary)
-                            Text("v1.0 • Control Panel")
+                            Text("v1.0 â€¢ Control Panel")
                                 .font(.caption)
                                 .foregroundColor(CanxeloTheme.textMuted)
                         }
@@ -242,14 +364,11 @@ struct ContentView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(CanxeloTheme.cardElevated)
-                        .overlay(
-                            Capsule().stroke(CanxeloTheme.borderBlue, lineWidth: 1)
-                        )
+                        .overlay(Capsule().stroke(CanxeloTheme.borderBlue, lineWidth: 1))
                         .clipShape(Capsule())
                     }
                     .padding(.top, 8)
 
-                    // Status Card
                     VStack(alignment: .leading, spacing: 10) {
                         Text(coreStatusText)
                             .font(.subheadline)
@@ -265,11 +384,9 @@ struct ContentView: View {
                             Button(action: { appState.runKernelExploitIfNeeded() }) {
                                 HStack {
                                     if appState.kernelExploitRunning {
-                                        ProgressView()
-                                            .tint(.white)
-                                            .padding(.trailing, 4)
+                                        ProgressView().tint(.white).padding(.trailing, 4)
                                     }
-                                    Text(appState.kernelExploitRunning ? "Đang khởi tạo..." : "Kích hoạt hệ thống")
+                                    Text(appState.kernelExploitRunning ? "Äang khá»Ÿi táº¡o..." : "KÃ­ch hoáº¡t há»‡ thá»‘ng")
                                         .font(.subheadline)
                                         .fontWeight(.bold)
                                 }
@@ -291,13 +408,9 @@ struct ContentView: View {
                     }
                     .padding(16)
                     .background(CanxeloTheme.cardNavy)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16)
-                            .stroke(CanxeloTheme.borderBlue, lineWidth: 1)
-                    )
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(CanxeloTheme.borderBlue, lineWidth: 1))
                     .cornerRadius(16)
 
-                    // 4 Demo Toggles (Clean, không nút cấu hình)
                     Text("MODULES")
                         .font(.caption)
                         .fontWeight(.bold)
@@ -318,7 +431,7 @@ struct ContentView: View {
                                             ProgressView().scaleEffect(0.75).tint(CanxeloTheme.accentBlue)
                                         }
                                     }
-                                    Text(slot.isEnabled ? "Đang bật" : "Đang tắt")
+                                    Text(slot.isEnabled ? "Äang báº­t" : "Äang táº¯t")
                                         .font(.caption)
                                         .foregroundColor(slot.isEnabled ? CanxeloTheme.accentBlue : CanxeloTheme.textMuted)
                                 }
@@ -344,80 +457,11 @@ struct ContentView: View {
                                     .stroke(slot.isEnabled ? CanxeloTheme.accentBlue : CanxeloTheme.borderBlue, lineWidth: slot.isEnabled ? 1.5 : 1)
                             )
                             .cornerRadius(14)
-                            .contentShape(Rectangle())
-                            .onLongPressGesture(minimumDuration: 0.9) {
-                                guard !slot.isEnabled else { return }
-                                editingSlotIndex = index
-                            }
                         }
                     }
                 }
                 .padding(.horizontal, 18)
                 .padding(.bottom, 30)
-            }
-        }
-        .preferredColorScheme(.dark)
-        .sheet(isPresented: Binding(
-            get: { editingSlotIndex != nil },
-            set: { if !$0 { editingSlotIndex = nil } }
-        )) {
-            if let idx = editingSlotIndex {
-                EditSlotView(
-                    slot: $vm.slots[idx],
-                    onImportFile: { url in vm.importFile(from: url, forSlotIndex: idx) }
-                )
-            }
-        }
-    }
-}
-
-struct EditSlotView: View {
-    @Binding var slot: ModSlot
-    let onImportFile: (URL) -> Void
-
-    @Environment(\.presentationMode) private var presentationMode
-    @State private var showingImporter = false
-
-    var body: some View {
-        NavigationView {
-            Form {
-                Section(header: Text("Tên hiển thị")) {
-                    TextField("Demo \(slot.id)", text: $slot.name)
-                }
-
-                Section(header: Text("Tệp nguồn")) {
-                    TextField("VD: ringtone.m4a", text: $slot.sourceFile)
-                        .autocapitalization(.none)
-                        .disableAutocorrection(true)
-
-                    Button("Chọn tệp từ thiết bị") {
-                        showingImporter = true
-                    }
-                    .foregroundColor(CanxeloTheme.accentBlue)
-                }
-
-                Section(header: Text("Đường dẫn đích")) {
-                    TextField("/var/mobile/Containers/...", text: $slot.targetPath)
-                        .autocapitalization(.none)
-                        .disableAutocorrection(true)
-                }
-            }
-            .navigationTitle(slot.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Lưu") { presentationMode.wrappedValue.dismiss() }
-                        .foregroundColor(CanxeloTheme.accentBlue)
-                }
-            }
-            .fileImporter(
-                isPresented: $showingImporter,
-                allowedContentTypes: [.data],
-                allowsMultipleSelection: false
-            ) { result in
-                if case .success(let urls) = result, let first = urls.first {
-                    onImportFile(first)
-                }
             }
         }
         .preferredColorScheme(.dark)

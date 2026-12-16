@@ -1,0 +1,10 @@
+HƯỚNG DẪN CẤU HÌNH CHO NGƯỜI PHÁT HÀNH (CANXELO):
+1. Thả 1 file mod duy nhất vào thư mục Slot_1 -> Slot_4.
+2. Mở file cau_hinh.txt trong từng Slot và điền 4 dòng:
+   - TEN       : Tên hiển thị trên nút gạt.
+   - BUNDLE_ID : Mã app đích (VD: CapCut = com.lemon.lvoverseas | Messenger = com.facebook.Messenger).
+                 (Nếu là file hệ thống dùng chung không thuộc app nào thì để trống BUNDLE_ID)
+   - LOAI      : DATA (dữ liệu app) | BUNDLE (bên trong file .app) | GROUP (AppGroup)
+   - DUONG_DAN : Đường dẫn tính từ bên trong app (KHÔNG cần /var/... và KHÔNG cần mã UUID).
+                 VD: Documents/file_can_dan  hoặc  voip_ringtone.m4a
+3. Lưu lại (Ctrl + S) rồi đẩy lên GitHub để đóng gói Canxelo.ipa.
