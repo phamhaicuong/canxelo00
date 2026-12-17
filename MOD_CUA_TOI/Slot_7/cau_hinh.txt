@@ -1,0 +1,13 @@
+# Tên nút hiển thị cho người dùng
+TEN = Demo 7
+
+# Mã Bundle ID của app đích (VD: com.lemon.lvoverseas | com.facebook.Messenger)
+# Để trống nếu muốn dùng đường dẫn trực tiếp từ /var/...
+BUNDLE_ID = 
+
+# Loại thư mục: DATA | BUNDLE | GROUP
+LOAI = DATA
+
+# Đường dẫn file đích tính từ bên trong app (không cần mã UUID)
+# VD: Documents/ten_file  hoặc  Frameworks/RTCAndSpark.framework/voip_ringtone.m4a
+DUONG_DAN = 

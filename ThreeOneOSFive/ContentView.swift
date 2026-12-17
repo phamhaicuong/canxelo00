@@ -123,7 +123,7 @@ final class ModMenuViewModel: ObservableObject {
         }
 
         var loaded: [ModSlot] = []
-        for i in 1...4 {
+        for i in 1...8 {
             let slotDir = baseDir.appendingPathComponent("Slot_\(i)", isDirectory: true)
             var name = "Demo \(i)"
             var bundleID = ""
