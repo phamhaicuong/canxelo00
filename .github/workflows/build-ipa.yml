@@ -33,7 +33,9 @@ jobs:
           if [ -d "MOD_CUA_TOI" ]; then
             cp -r MOD_CUA_TOI "$APP_DIR/"
           fi
-          zip -r Canxelo.ipa Payload
+          cp ThreeOneOSFive/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png iTunesArtwork
+          cp ThreeOneOSFive/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png iTunesArtwork@2x
+          zip -r Canxelo.ipa Payload iTunesArtwork iTunesArtwork@2x
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
