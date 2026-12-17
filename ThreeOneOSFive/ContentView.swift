@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private enum CanxeloTheme {
     static let bgBlack      = Color(red: 0.02, green: 0.03, blue: 0.06)
@@ -81,6 +82,7 @@ struct ModSlot: Identifiable {
     var containerType: String
     var relativePath: String
     var bundledFilePath: String
+    var autoRestoreSeconds: Double = 0
     var isEnabled: Bool
 }
 
@@ -92,7 +94,13 @@ final class ModMenuViewModel: ObservableObject {
     @Published var busySlotID: Int? = nil
 
     private let enabledKey = "canxelo_enabled_states_v4"
+    private let autoRestoredKey = "canxelo_auto_restored_v4"
     private let bundleConfigKey = "canxelo_bundle_sig_v4"
+    private var autoRestoredSlotIDs: Set<Int> = [] {
+        didSet { saveAutoRestoredStates() }
+    }
+    private var pendingRestoreTasks: [Int: DispatchWorkItem] = [:]
+    private var backgroundTasks: [Int: UIBackgroundTaskIdentifier] = [:]
 
     init() {
         loadSlots()
@@ -113,14 +121,31 @@ final class ModMenuViewModel: ObservableObject {
         }
     }
 
+    private func loadAutoRestoredStates() -> Set<Int> {
+        guard let data = UserDefaults.standard.data(forKey: autoRestoredKey),
+              let ids = try? JSONDecoder().decode(Set<Int>.self, from: data) else {
+            return []
+        }
+        return ids
+    }
+
+    private func saveAutoRestoredStates() {
+        if let data = try? JSONEncoder().encode(autoRestoredSlotIDs) {
+            UserDefaults.standard.set(data, forKey: autoRestoredKey)
+        }
+    }
+
     private func loadSlots() {
         let baseDir = Bundle.main.bundleURL.appendingPathComponent("MOD_CUA_TOI", isDirectory: true)
         let currentSig = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1") + "_" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleBuild") as? String ?? "1")
         var savedStates = loadEnabledStates()
+        var savedAutoRestored = loadAutoRestoredStates()
         if UserDefaults.standard.string(forKey: bundleConfigKey) != currentSig {
             savedStates = [:]
+            savedAutoRestored = []
             UserDefaults.standard.set(currentSig, forKey: bundleConfigKey)
         }
+        self.autoRestoredSlotIDs = savedAutoRestored
 
         var loaded: [ModSlot] = []
         for i in 1...8 {
@@ -130,6 +155,7 @@ final class ModMenuViewModel: ObservableObject {
             var containerType = "DATA"
             var relativePath = ""
             var bundledPath = ""
+            var autoRestoreSeconds: Double = 0
 
             let configURL = slotDir.appendingPathComponent("cau_hinh.txt")
             if let content = try? String(contentsOf: configURL, encoding: .utf8) {
@@ -144,6 +170,11 @@ final class ModMenuViewModel: ObservableObject {
                         case "BUNDLE_ID": bundleID = val
                         case "LOAI":      if !val.isEmpty { containerType = val.uppercased() }
                         case "DUONG_DAN": relativePath = val
+                        case "TU_KHOI_PHUC", "AUTO_RESTORE":
+                            let cleaned = val.lowercased().replacingOccurrences(of: "s", with: "").trimmingCharacters(in: .whitespaces)
+                            if let sec = Double(cleaned), sec > 0 {
+                                autoRestoreSeconds = sec
+                            }
                         default: break
                         }
                     }
@@ -171,6 +202,7 @@ final class ModMenuViewModel: ObservableObject {
                 containerType: containerType,
                 relativePath: relativePath,
                 bundledFilePath: bundledPath,
+                autoRestoreSeconds: autoRestoreSeconds,
                 isEnabled: savedStates[i] ?? false
             ))
         }
@@ -188,10 +220,110 @@ final class ModMenuViewModel: ObservableObject {
         backupsDir.appendingPathComponent("slot_\(slotID).bak")
     }
 
+    private static func formatSeconds(_ seconds: Double) -> String {
+        if seconds.rounded() == seconds {
+            return "\(Int(seconds))"
+        }
+        return String(format: "%.1f", seconds)
+    }
+
+    private func cancelPendingAutoRestore(for slotID: Int) {
+        pendingRestoreTasks[slotID]?.cancel()
+        pendingRestoreTasks.removeValue(forKey: slotID)
+        if let bgID = backgroundTasks.removeValue(forKey: slotID), bgID != .invalid {
+            UIApplication.shared.endBackgroundTask(bgID)
+        }
+    }
+
+    @discardableResult
+    private func restoreFile(targetURL: URL, backupFile: URL) throws -> Bool {
+        if FileManager.default.fileExists(atPath: backupFile.path) {
+            if FileManager.default.fileExists(atPath: targetURL.path) {
+                _ = try FileReplacementService.replace(target: targetURL, with: backupFile)
+            } else {
+                try FileManager.default.copyItem(at: backupFile, to: targetURL)
+            }
+            try? FileManager.default.removeItem(at: backupFile)
+            return true
+        } else {
+            try? FileManager.default.removeItem(at: targetURL)
+            return false
+        }
+    }
+
+    private func scheduleAutoRestore(for slot: ModSlot, backupFile: URL) {
+        let delay = slot.autoRestoreSeconds
+        guard delay > 0 else { return }
+
+        cancelPendingAutoRestore(for: slot.id)
+
+        let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "CanxeloAutoRestore_\(slot.id)") { [weak self] in
+            DispatchQueue.main.async {
+                if let id = self?.backgroundTasks.removeValue(forKey: slot.id), id != .invalid {
+                    UIApplication.shared.endBackgroundTask(id)
+                }
+            }
+        }
+        backgroundTasks[slot.id] = bgTaskID
+
+        var workItem: DispatchWorkItem!
+        workItem = DispatchWorkItem { [weak self] in
+            guard let self, !workItem.isCancelled else { return }
+
+            guard let targetURL = ContainerPathResolver.resolveTargetURL(
+                bundleID: slot.bundleID,
+                containerType: slot.containerType,
+                relativePath: slot.relativePath
+            ) else {
+                DispatchQueue.main.async {
+                    self.cancelPendingAutoRestore(for: slot.id)
+                }
+                return
+            }
+
+            let parentDir = targetURL.deletingLastPathComponent().path
+            let dirHandle = ContainerStore.grantContainerAccess(parentDir)
+            let fileHandle = ContainerStore.grantContainerAccess(targetURL.path)
+            defer {
+                if fileHandle >= 0 { bad_query_release(fileHandle) }
+                if dirHandle >= 0 { bad_query_release(dirHandle) }
+            }
+
+            do {
+                _ = try self.restoreFile(targetURL: targetURL, backupFile: backupFile)
+                DispatchQueue.main.async {
+                    self.autoRestoredSlotIDs.insert(slot.id)
+                    self.statusLog = "Đã tự khôi phục \(slot.name) sau \(Self.formatSeconds(delay))s (công tắc vẫn bật)."
+                    self.cancelPendingAutoRestore(for: slot.id)
+                }
+            } catch {
+                let detail = (error as NSError).localizedDescription
+                DispatchQueue.main.async {
+                    self.statusLog = "Lỗi tự khôi phục \(slot.name): \(detail)"
+                    self.cancelPendingAutoRestore(for: slot.id)
+                }
+            }
+        }
+
+        pendingRestoreTasks[slot.id] = workItem
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
     func toggleSlot(at index: Int, newValue: Bool) {
         guard busySlotID == nil else { return }
         let slot = slots[index]
         let backupFile = backupURL(for: slot.id)
+
+        if !newValue {
+            cancelPendingAutoRestore(for: slot.id)
+            if autoRestoredSlotIDs.contains(slot.id) {
+                autoRestoredSlotIDs.remove(slot.id)
+                self.slots[index].isEnabled = false
+                self.statusLog = "Đã tắt \(slot.name)."
+                return
+            }
+        }
+
         busySlotID = slot.id
         statusLog = newValue ? "Đang bật \(slot.name)..." : "Đang tắt \(slot.name)..."
 
@@ -240,9 +372,16 @@ final class ModMenuViewModel: ObservableObject {
                         try FileManager.default.copyItem(at: sourceURL, to: targetURL)
                     }
                     DispatchQueue.main.async {
+                        self.autoRestoredSlotIDs.remove(slot.id)
                         self.slots[index].isEnabled = true
                         self.busySlotID = nil
-                        self.statusLog = "Đã bật \(slot.name) — Vuốt tắt app đích rồi mở lại."
+                        if slot.autoRestoreSeconds > 0 {
+                            let secText = Self.formatSeconds(slot.autoRestoreSeconds)
+                            self.statusLog = "Đã bật \(slot.name) — Tự khôi phục sau \(secText)s."
+                            self.scheduleAutoRestore(for: slot, backupFile: backupFile)
+                        } else {
+                            self.statusLog = "Đã bật \(slot.name) — Vuốt tắt app đích rồi mở lại."
+                        }
                     }
                 } catch {
                     let detail = (error as NSError).localizedDescription
@@ -253,27 +392,15 @@ final class ModMenuViewModel: ObservableObject {
                     }
                 }
             } else {
-                guard FileManager.default.fileExists(atPath: backupFile.path) else {
-                    try? FileManager.default.removeItem(at: targetURL)
-                    DispatchQueue.main.async {
-                        self.slots[index].isEnabled = false
-                        self.busySlotID = nil
-                        self.statusLog = "Đã tắt \(slot.name)."
-                    }
-                    return
-                }
-
                 do {
-                    if FileManager.default.fileExists(atPath: targetURL.path) {
-                        _ = try FileReplacementService.replace(target: targetURL, with: backupFile)
-                    } else {
-                        try FileManager.default.copyItem(at: backupFile, to: targetURL)
-                    }
-                    try? FileManager.default.removeItem(at: backupFile)
+                    let restoredFromBackup = try self.restoreFile(targetURL: targetURL, backupFile: backupFile)
                     DispatchQueue.main.async {
+                        self.autoRestoredSlotIDs.remove(slot.id)
                         self.slots[index].isEnabled = false
                         self.busySlotID = nil
-                        self.statusLog = "Đã tắt \(slot.name) — Đã khôi phục mặc định."
+                        self.statusLog = restoredFromBackup
+                            ? "Đã tắt \(slot.name) — Đã khôi phục mặc định."
+                            : "Đã tắt \(slot.name)."
                     }
                 } catch {
                     let detail = (error as NSError).localizedDescription

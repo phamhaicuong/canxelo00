@@ -5,6 +5,8 @@ HƯỚNG DẪN CẤU HÌNH CHO NGƯỜI PHÁT HÀNH (CANXELO):
    - BUNDLE_ID : Mã app đích (VD: CapCut = com.lemon.lvoverseas | Messenger = com.facebook.Messenger).
                  (Nếu là file hệ thống dùng chung không thuộc app nào thì để trống BUNDLE_ID)
    - LOAI      : DATA (dữ liệu app) | BUNDLE (bên trong file .app) | GROUP (AppGroup)
-   - DUONG_DAN : Đường dẫn tính từ bên trong app (KHÔNG cần /var/... và KHÔNG cần mã UUID).
-                 VD: Documents/file_can_dan  hoặc  voip_ringtone.m4a
+   - DUONG_DAN    : Đường dẫn tính từ bên trong app (KHÔNG cần /var/... và KHÔNG cần mã UUID).
+                    VD: Documents/file_can_dan  hoặc  voip_ringtone.m4a
+   - TU_KHOI_PHUC : (Tùy chọn) Số giây tự động khôi phục file gốc sau khi bật (công tắc vẫn giữ trạng thái bật).
+                    VD: 5  (bỏ trống hoặc 0 = giữ file mod đến khi tự tắt công tắc).
 3. Lưu lại (Ctrl + S) rồi đẩy lên GitHub để đóng gói Canxelo.ipa.

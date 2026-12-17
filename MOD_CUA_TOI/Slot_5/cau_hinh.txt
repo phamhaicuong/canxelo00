@@ -11,3 +11,4 @@ LOAI = DATA
 # Đường dẫn file đích tính từ bên trong app (không cần mã UUID)
 # VD: Documents/ten_file  hoặc  Frameworks/RTCAndSpark.framework/voip_ringtone.m4a
 DUONG_DAN = Documents/contentcache/Optional/ios/gameassetbundles/shaders.BMhRmCsrcU9ZiRDgeggTMr1deoc~3D
+TU_KHOI_PHUC = 
