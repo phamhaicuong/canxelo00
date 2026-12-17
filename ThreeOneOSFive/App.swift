@@ -70,7 +70,13 @@ class AppState: ObservableObject {
             patch: v.patch,
             build: AppInfo.osBuild
         )
-        guard applicable else { return }
+        guard applicable else {
+            if !exploitStatus.isSuccess {
+                exploitStatus = .success(method: "bad_query")
+                log("app: iOS \(AppInfo.osVersion) uses bad_query mode (kernel exploit skipped)")
+            }
+            return
+        }
 
         refreshKernelExploitStatus()
         maybeAutoRunKernelExploit()

@@ -459,7 +459,7 @@ struct ContentView: View {
                                 .font(.system(size: 28, weight: .black, design: .rounded))
                                 .tracking(2)
                                 .foregroundColor(CanxeloTheme.textPrimary)
-                            Text("v1.0 • Control Panel")
+                            Text("v1.1 • Control Panel")
                                 .font(.caption)
                                 .foregroundColor(CanxeloTheme.textMuted)
                         }
