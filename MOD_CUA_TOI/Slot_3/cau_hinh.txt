@@ -1,13 +1,13 @@
 # Tên nút hiển thị cho người dùng
-TEN = Demo 3
+TEN = DRAG ANTENA FFVN
 
 # Mã Bundle ID của app đích (VD: com.lemon.lvoverseas | com.facebook.Messenger)
 # Để trống nếu muốn dùng đường dẫn trực tiếp từ /var/...
-BUNDLE_ID = 
+BUNDLE_ID = com.garena.ffvn
 
 # Loại thư mục: DATA | BUNDLE | GROUP
 LOAI = DATA
 
 # Đường dẫn file đích tính từ bên trong app (không cần mã UUID)
 # VD: Documents/ten_file  hoặc  Frameworks/RTCAndSpark.framework/voip_ringtone.m4a
-DUONG_DAN = 
+DUONG_DAN = Documents/contentcache/Compulsory/ios/gameassetbundles/avatar/assetindexer.dPZCmLmuumo4oaLW5H6oNbHz1EI~3D
