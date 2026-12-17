@@ -575,6 +575,11 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(CanxeloTheme.borderBlue, lineWidth: 1))
                     .cornerRadius(16)
 
+                    Text("Lưu ý: Chỉ bật khi vào game mới, không bật nếu game đang vào lại trận dở.")
+                        .font(.caption2)
+                        .foregroundColor(.orange.opacity(0.9))
+                        .padding(.horizontal, 4)
+
                     Text("MODULES")
                         .font(.caption)
                         .fontWeight(.bold)
