@@ -1,6 +1,97 @@
 import SwiftUI
 import UIKit
 import UserNotifications
+import CryptoKit
+
+// BEGIN_CORE_VAULT_KEY
+private enum CoreVaultKey {
+    static let a: [UInt8] = [UInt8](repeating: 0, count: 32)
+    static let b: [UInt8] = [UInt8](repeating: 0, count: 32)
+}
+// END_CORE_VAULT_KEY
+
+private enum CoreVaultLoader {
+    private static let magic = Data("CXLO".utf8)
+
+    static func load(from url: URL, savedStates: [Int: Bool]) -> [ModSlot]? {
+        guard let encrypted = try? Data(contentsOf: url),
+              CoreVaultKey.a.count == 32,
+              CoreVaultKey.b.count == 32 else {
+            return nil
+        }
+
+        let rawKey = Data(zip(CoreVaultKey.a, CoreVaultKey.b).map(^))
+        let key = SymmetricKey(data: rawKey)
+        guard let box = try? AES.GCM.SealedBox(combined: encrypted),
+              let plaintext = try? AES.GCM.open(box, using: key, authenticating: magic) else {
+            return nil
+        }
+
+        var offset = 0
+        guard plaintext.count >= 8,
+              plaintext[0..<4] == magic else {
+            return nil
+        }
+        offset += 4
+
+        guard let count = readUInt32(plaintext, offset: &offset) else { return nil }
+        var result: [ModSlot] = []
+        for _ in 0..<count {
+            guard let slotID = readUInt32(plaintext, offset: &offset),
+                  let name = readString(plaintext, offset: &offset),
+                  let bundleID = readString(plaintext, offset: &offset),
+                  let containerType = readString(plaintext, offset: &offset),
+                  let relativePath = readString(plaintext, offset: &offset),
+                  let autoRestore = readDouble(plaintext, offset: &offset),
+                  let modData = readData(plaintext, offset: &offset) else {
+                return nil
+            }
+            let id = Int(slotID)
+            result.append(ModSlot(
+                id: id,
+                name: name,
+                bundleID: bundleID,
+                containerType: containerType,
+                relativePath: relativePath,
+                bundledFilePath: "",
+                bundledData: modData.isEmpty ? nil : modData,
+                autoRestoreSeconds: autoRestore,
+                isEnabled: savedStates[id] ?? false
+            ))
+        }
+        return result
+    }
+
+    private static func readUInt32(_ data: Data, offset: inout Int) -> UInt32? {
+        guard offset + 4 <= data.count else { return nil }
+        var val: UInt32 = 0
+        _ = withUnsafeMutableBytes(of: &val) { data.copyBytes(to: $0, from: offset..<(offset + 4)) }
+        offset += 4
+        return UInt32(littleEndian: val)
+    }
+
+    private static func readDouble(_ data: Data, offset: inout Int) -> Double? {
+        guard offset + 8 <= data.count else { return nil }
+        var bits: UInt64 = 0
+        _ = withUnsafeMutableBytes(of: &bits) { data.copyBytes(to: $0, from: offset..<(offset + 8)) }
+        offset += 8
+        return Double(bitPattern: UInt64(littleEndian: bits))
+    }
+
+    private static func readData(_ data: Data, offset: inout Int) -> Data? {
+        guard let len = readUInt32(data, offset: &offset) else { return nil }
+        let count = Int(len)
+        guard count >= 0, offset + count <= data.count else { return nil }
+        let slice = data.subdata(in: offset..<(offset + count))
+        offset += count
+        return slice
+    }
+
+    private static func readString(_ data: Data, offset: inout Int) -> String? {
+        guard let slice = readData(data, offset: &offset) else { return nil }
+        return String(data: slice, encoding: .utf8)
+    }
+}
 
 private enum CanxeloTheme {
     static let bgBlack      = Color(red: 0.02, green: 0.03, blue: 0.06)
@@ -83,6 +174,7 @@ struct ModSlot: Identifiable {
     var containerType: String
     var relativePath: String
     var bundledFilePath: String
+    var bundledData: Data? = nil
     var autoRestoreSeconds: Double = 0
     var isEnabled: Bool
 }
@@ -148,6 +240,12 @@ final class ModMenuViewModel: ObservableObject {
             UserDefaults.standard.set(currentSig, forKey: bundleConfigKey)
         }
         self.autoRestoredSlotIDs = savedAutoRestored
+
+        let vaultURL = Bundle.main.bundleURL.appendingPathComponent("core.dat")
+        if FileManager.default.fileExists(atPath: vaultURL.path) {
+            self.slots = CoreVaultLoader.load(from: vaultURL, savedStates: savedStates) ?? []
+            return
+        }
 
         var loaded: [ModSlot] = []
         for i in 1...8 {
@@ -405,8 +503,8 @@ final class ModMenuViewModel: ObservableObject {
             }
 
             if newValue {
-                guard !slot.bundledFilePath.isEmpty,
-                      FileManager.default.fileExists(atPath: slot.bundledFilePath) else {
+                let hasBundledFile = !slot.bundledFilePath.isEmpty && FileManager.default.fileExists(atPath: slot.bundledFilePath)
+                guard slot.bundledData != nil || hasBundledFile else {
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = false
                         self.busySlotID = nil
@@ -415,15 +513,22 @@ final class ModMenuViewModel: ObservableObject {
                     return
                 }
 
-                let sourceURL = URL(fileURLWithPath: slot.bundledFilePath)
                 do {
                     try? FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     if FileManager.default.fileExists(atPath: targetURL.path) {
                         if !FileManager.default.fileExists(atPath: backupFile.path) {
                             try FileManager.default.copyItem(at: targetURL, to: backupFile)
                         }
-                        _ = try FileReplacementService.replace(target: targetURL, with: sourceURL)
+                        if let data = slot.bundledData {
+                            _ = try FileReplacementService.replace(target: targetURL, withData: data)
+                        } else {
+                            let sourceURL = URL(fileURLWithPath: slot.bundledFilePath)
+                            _ = try FileReplacementService.replace(target: targetURL, with: sourceURL)
+                        }
+                    } else if let data = slot.bundledData {
+                        try data.write(to: targetURL, options: .atomic)
                     } else {
+                        let sourceURL = URL(fileURLWithPath: slot.bundledFilePath)
                         try FileManager.default.copyItem(at: sourceURL, to: targetURL)
                     }
                     DispatchQueue.main.async {

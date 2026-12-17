@@ -11,6 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Encrypt MOD_CUA_TOI into core.dat
+        run: |
+          python3 -c "import cryptography" 2>/dev/null || pip3 install --quiet cryptography
+          python3 scripts/pack_mods.py MOD_CUA_TOI build_assets/core.dat ThreeOneOSFive/ContentView.swift
+
       - name: Build .app (Unsigned)
         run: |
           TARGET=$(xcodebuild -project ThreeOneOSFive.xcodeproj -list | awk '/Targets:/{f=1; next} f && NF {gsub(/^[ \t]+|[ \t]+$/, ""); print; exit}')
@@ -23,15 +28,20 @@ jobs:
             CONFIGURATION_BUILD_DIR="$PWD/build_out" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_IDENTITY=""
+            CODE_SIGNING_IDENTITY="" \
+            STRIP_INSTALLED_PRODUCT=YES \
+            DEPLOYMENT_POSTPROCESSING=YES \
+            DEAD_CODE_STRIPPING=YES \
+            STRIP_STYLE=all \
+            GCC_GENERATE_DEBUGGING_SYMBOLS=NO
 
       - name: Package IPA
         run: |
           mkdir -p Payload
           cp -r build_out/*.app Payload/
           APP_DIR=$(find Payload -maxdepth 1 -name "*.app" | head -n 1)
-          if [ -d "MOD_CUA_TOI" ]; then
-            cp -r MOD_CUA_TOI "$APP_DIR/"
+          if [ -f "build_assets/core.dat" ]; then
+            cp build_assets/core.dat "$APP_DIR/core.dat"
           fi
           cp ThreeOneOSFive/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png iTunesArtwork
           cp ThreeOneOSFive/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png iTunesArtwork@2x

@@ -75,6 +75,28 @@ enum FileReplacementService {
 
     static func replace(
         target targetURL: URL,
+        withData data: Data,
+        fileManager: FileManager = .default
+    ) throws -> FileReplacementResult {
+        let targetValues = try values(
+            for: targetURL,
+            missingError: .targetMissing,
+            fileManager: fileManager
+        )
+        guard targetValues.isSymbolicLink != true else {
+            throw FileReplacementError.symbolicLinkUnsupported
+        }
+        guard targetValues.isDirectory != true else {
+            throw FileReplacementError.targetIsDirectory
+        }
+        return try writeTarget(targetURL: targetURL, fileManager: fileManager) { handle in
+            try handle.write(contentsOf: data)
+            return Int64(data.count)
+        }
+    }
+
+    static func replace(
+        target targetURL: URL,
         with sourceURL: URL,
         fileManager: FileManager = .default
     ) throws -> FileReplacementResult {
@@ -102,15 +124,38 @@ enum FileReplacementService {
                 != sourceURL.standardizedFileURL.resolvingSymlinksInPath() else {
             throw FileReplacementError.sameFile
         }
+        return try writeTarget(targetURL: targetURL, fileManager: fileManager) { handle in
+            let source = try FileHandle(forReadingFrom: sourceURL)
+            defer { try? source.close() }
+            return try copyChunks(from: source, to: handle)
+        }
+    }
+
+    private static func writeTarget(
+        targetURL: URL,
+        fileManager: FileManager,
+        writer: (FileHandle) throws -> Int64
+    ) throws -> FileReplacementResult {
         var originalStat = stat()
         let hasOriginalStat = stat(targetURL.path, &originalStat) == 0
 
-        if let inPlaceResult = try replaceInPlace(
-            targetURL: targetURL,
-            sourceURL: sourceURL,
-            originalStat: hasOriginalStat ? originalStat : nil
-        ) {
-            return inPlaceResult
+        let fd = open(targetURL.path, O_WRONLY | O_TRUNC)
+        if fd >= 0 {
+            let targetHandle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            do {
+                defer { try? targetHandle.close() }
+                let copied = try writer(targetHandle)
+                try targetHandle.synchronize()
+                if hasOriginalStat {
+                    var times = [originalStat.st_atimespec, originalStat.st_mtimespec]
+                    _ = futimens(fd, &times)
+                }
+                return FileReplacementResult(targetURL: targetURL, byteCount: copied)
+            } catch let error as FileReplacementError {
+                throw error
+            } catch {
+                throw FileReplacementError.replacementFailed
+            }
         }
 
         let targetAttributes = try fileManager.attributesOfItem(atPath: targetURL.path)
@@ -128,13 +173,9 @@ enum FileReplacementService {
 
         var copied: Int64 = 0
         do {
-            let source = try FileHandle(forReadingFrom: sourceURL)
             let staging = try FileHandle(forWritingTo: stagingURL)
-            defer {
-                try? source.close()
-                try? staging.close()
-            }
-            copied = try copyChunks(from: source, to: staging)
+            defer { try? staging.close() }
+            copied = try writer(staging)
             try staging.synchronize()
         } catch let error as FileReplacementError {
             throw error
@@ -159,37 +200,6 @@ enum FileReplacementService {
             _ = utimensat(AT_FDCWD, targetURL.path, &times, 0)
         }
         return FileReplacementResult(targetURL: targetURL, byteCount: copied)
-    }
-
-    private static func replaceInPlace(
-        targetURL: URL,
-        sourceURL: URL,
-        originalStat: stat?
-    ) throws -> FileReplacementResult? {
-        let fd = open(targetURL.path, O_WRONLY | O_TRUNC)
-        guard fd >= 0 else {
-            return nil
-        }
-
-        let targetHandle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        do {
-            let source = try FileHandle(forReadingFrom: sourceURL)
-            defer {
-                try? source.close()
-                try? targetHandle.close()
-            }
-            let copied = try copyChunks(from: source, to: targetHandle)
-            try targetHandle.synchronize()
-            if let originalStat {
-                var times = [originalStat.st_atimespec, originalStat.st_mtimespec]
-                _ = futimens(fd, &times)
-            }
-            return FileReplacementResult(targetURL: targetURL, byteCount: copied)
-        } catch let error as FileReplacementError {
-            throw error
-        } catch {
-            throw FileReplacementError.replacementFailed
-        }
     }
 
     private static func copyChunks(
