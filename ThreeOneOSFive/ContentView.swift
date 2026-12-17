@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 private enum CanxeloTheme {
     static let bgBlack      = Color(red: 0.02, green: 0.03, blue: 0.06)
@@ -104,6 +105,7 @@ final class ModMenuViewModel: ObservableObject {
 
     init() {
         loadSlots()
+        recoverLeftoverBackupsIfNeeded()
     }
 
     private func loadEnabledStates() -> [Int: Bool] {
@@ -220,11 +222,49 @@ final class ModMenuViewModel: ObservableObject {
         backupsDir.appendingPathComponent("slot_\(slotID).bak")
     }
 
-    private static func formatSeconds(_ seconds: Double) -> String {
-        if seconds.rounded() == seconds {
-            return "\(Int(seconds))"
+    private func recoverLeftoverBackupsIfNeeded() {
+        let pendingSlots = slots.filter { FileManager.default.fileExists(atPath: backupURL(for: $0.id).path) }
+        guard !pendingSlots.isEmpty else { return }
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            var recoveredIDs: [Int] = []
+
+            for slot in pendingSlots {
+                let backupFile = self.backupURL(for: slot.id)
+                guard FileManager.default.fileExists(atPath: backupFile.path),
+                      let targetURL = ContainerPathResolver.resolveTargetURL(
+                        bundleID: slot.bundleID,
+                        containerType: slot.containerType,
+                        relativePath: slot.relativePath
+                      ) else {
+                    continue
+                }
+
+                let parentDir = targetURL.deletingLastPathComponent().path
+                let dirHandle = ContainerStore.grantContainerAccess(parentDir)
+                let fileHandle = ContainerStore.grantContainerAccess(targetURL.path)
+                defer {
+                    if fileHandle >= 0 { bad_query_release(fileHandle) }
+                    if dirHandle >= 0 { bad_query_release(dirHandle) }
+                }
+
+                if (try? self.restoreFile(targetURL: targetURL, backupFile: backupFile)) != nil {
+                    recoveredIDs.append(slot.id)
+                }
+            }
+
+            guard !recoveredIDs.isEmpty else { return }
+            DispatchQueue.main.async {
+                for id in recoveredIDs {
+                    self.autoRestoredSlotIDs.remove(id)
+                    if let idx = self.slots.firstIndex(where: { $0.id == id }) {
+                        self.slots[idx].isEnabled = false
+                    }
+                }
+                self.statusLog = "Đã dọn sạch phiên trước."
+            }
         }
-        return String(format: "%.1f", seconds)
     }
 
     private func cancelPendingAutoRestore(for slotID: Int) {
@@ -249,6 +289,20 @@ final class ModMenuViewModel: ObservableObject {
             try? FileManager.default.removeItem(at: targetURL)
             return false
         }
+    }
+
+    private func sendReadyNotification(slotName: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "\(slotName) — Sẵn sàng"
+        content.body = "Vào chơi đi :))"
+        content.sound = .default
+
+        let request = UNNotificationRequest(
+            identifier: "canxelo_ready_\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
     }
 
     private func scheduleAutoRestore(for slot: ModSlot, backupFile: URL) {
@@ -291,15 +345,16 @@ final class ModMenuViewModel: ObservableObject {
 
             do {
                 _ = try self.restoreFile(targetURL: targetURL, backupFile: backupFile)
+                self.sendReadyNotification(slotName: slot.name)
                 DispatchQueue.main.async {
                     self.autoRestoredSlotIDs.insert(slot.id)
-                    self.statusLog = "Đã tự khôi phục \(slot.name) sau \(Self.formatSeconds(delay))s (công tắc vẫn bật)."
+                    self.statusLog = "\(slot.name) đã sẵn sàng — Vào chơi đi :))"
                     self.cancelPendingAutoRestore(for: slot.id)
                 }
             } catch {
                 let detail = (error as NSError).localizedDescription
                 DispatchQueue.main.async {
-                    self.statusLog = "Lỗi tự khôi phục \(slot.name): \(detail)"
+                    self.statusLog = "Lỗi xử lý \(slot.name): \(detail)"
                     self.cancelPendingAutoRestore(for: slot.id)
                 }
             }
@@ -376,8 +431,7 @@ final class ModMenuViewModel: ObservableObject {
                         self.slots[index].isEnabled = true
                         self.busySlotID = nil
                         if slot.autoRestoreSeconds > 0 {
-                            let secText = Self.formatSeconds(slot.autoRestoreSeconds)
-                            self.statusLog = "Đã bật \(slot.name) — Tự khôi phục sau \(secText)s."
+                            self.statusLog = "Đã bật \(slot.name) — Đang đồng bộ, vui lòng chờ thông báo..."
                             self.scheduleAutoRestore(for: slot, backupFile: backupFile)
                         } else {
                             self.statusLog = "Đã bật \(slot.name) — Vuốt tắt app đích rồi mở lại."
@@ -398,16 +452,14 @@ final class ModMenuViewModel: ObservableObject {
                         self.autoRestoredSlotIDs.remove(slot.id)
                         self.slots[index].isEnabled = false
                         self.busySlotID = nil
-                        self.statusLog = restoredFromBackup
-                            ? "Đã tắt \(slot.name) — Đã khôi phục mặc định."
-                            : "Đã tắt \(slot.name)."
+                        self.statusLog = "Đã tắt \(slot.name)."
                     }
                 } catch {
                     let detail = (error as NSError).localizedDescription
                     DispatchQueue.main.async {
                         self.slots[index].isEnabled = true
                         self.busySlotID = nil
-                        self.statusLog = "Lỗi khôi phục: \(detail)"
+                        self.statusLog = "Lỗi tắt \(slot.name): \(detail)"
                     }
                 }
             }

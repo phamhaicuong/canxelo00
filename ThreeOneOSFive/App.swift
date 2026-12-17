@@ -1,5 +1,18 @@
 import SwiftUI
 import UIKit
+import UserNotifications
+
+final class AppNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = AppNotificationDelegate()
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+}
 
 @main
 struct ThreeOneOSFiveApp: App {
@@ -8,6 +21,9 @@ struct ThreeOneOSFiveApp: App {
 
     init() {
         setupLogCapture()
+        let center = UNUserNotificationCenter.current()
+        center.delegate = AppNotificationDelegate.shared
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
         log("app: Canxelo launching â€” iOS \(AppInfo.osVersion) (\(AppInfo.osBuild)) \(AppInfo.machineName)")
     }
 
