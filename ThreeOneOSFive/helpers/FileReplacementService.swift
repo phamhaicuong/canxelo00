@@ -102,9 +102,20 @@ enum FileReplacementService {
                 != sourceURL.standardizedFileURL.resolvingSymlinksInPath() else {
             throw FileReplacementError.sameFile
         }
+        var originalStat = stat()
+        let hasOriginalStat = stat(targetURL.path, &originalStat) == 0
+
+        if let inPlaceResult = try replaceInPlace(
+            targetURL: targetURL,
+            sourceURL: sourceURL,
+            originalStat: hasOriginalStat ? originalStat : nil
+        ) {
+            return inPlaceResult
+        }
+
         let targetAttributes = try fileManager.attributesOfItem(atPath: targetURL.path)
         let stagingURL = targetURL.deletingLastPathComponent()
-            .appendingPathComponent(".3105-replacement-\(UUID().uuidString)")
+            .appendingPathComponent(".tmp-\(UUID().uuidString)")
         let stagingAttributes = retainedAttributes(from: targetAttributes)
         guard fileManager.createFile(
             atPath: stagingURL.path,
@@ -123,14 +134,7 @@ enum FileReplacementService {
                 try? source.close()
                 try? staging.close()
             }
-            while let data = try source.read(upToCount: chunkSize), !data.isEmpty {
-                let (nextCount, overflow) = copied.addingReportingOverflow(Int64(data.count))
-                guard !overflow else {
-                    throw FileReplacementError.sourceTooLarge
-                }
-                copied = nextCount
-                try staging.write(contentsOf: data)
-            }
+            copied = try copyChunks(from: source, to: staging)
             try staging.synchronize()
         } catch let error as FileReplacementError {
             throw error
@@ -150,7 +154,58 @@ enum FileReplacementService {
         guard rename(stagingURL.path, targetURL.path) == 0 else {
             throw FileReplacementError.replacementFailed
         }
+        if hasOriginalStat {
+            var times = [originalStat.st_atimespec, originalStat.st_mtimespec]
+            _ = utimensat(AT_FDCWD, targetURL.path, &times, 0)
+        }
         return FileReplacementResult(targetURL: targetURL, byteCount: copied)
+    }
+
+    private static func replaceInPlace(
+        targetURL: URL,
+        sourceURL: URL,
+        originalStat: stat?
+    ) throws -> FileReplacementResult? {
+        let fd = open(targetURL.path, O_WRONLY | O_TRUNC)
+        guard fd >= 0 else {
+            return nil
+        }
+
+        let targetHandle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            let source = try FileHandle(forReadingFrom: sourceURL)
+            defer {
+                try? source.close()
+                try? targetHandle.close()
+            }
+            let copied = try copyChunks(from: source, to: targetHandle)
+            try targetHandle.synchronize()
+            if let originalStat {
+                var times = [originalStat.st_atimespec, originalStat.st_mtimespec]
+                _ = futimens(fd, &times)
+            }
+            return FileReplacementResult(targetURL: targetURL, byteCount: copied)
+        } catch let error as FileReplacementError {
+            throw error
+        } catch {
+            throw FileReplacementError.replacementFailed
+        }
+    }
+
+    private static func copyChunks(
+        from source: FileHandle,
+        to destination: FileHandle
+    ) throws -> Int64 {
+        var copied: Int64 = 0
+        while let data = try source.read(upToCount: chunkSize), !data.isEmpty {
+            let (nextCount, overflow) = copied.addingReportingOverflow(Int64(data.count))
+            guard !overflow else {
+                throw FileReplacementError.sourceTooLarge
+            }
+            copied = nextCount
+            try destination.write(contentsOf: data)
+        }
+        return copied
     }
 
     private static func values(
